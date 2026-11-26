@@ -63,3 +63,12 @@ def test_add_transaction_default_category(monkeypatch):
 def test_add_transaction_invalid_amount(amount):
     response = client.post("/api/transactions", json={"amount": amount})
     assert response.status_code == 422
+
+
+def test_metrics_endpoint(monkeypatch):
+    monkeypatch.setattr(main.db, "ping", lambda: None)
+    client.get("/api/health")
+    response = client.get("/metrics")
+    assert response.status_code == 200
+    assert "http_requests_total" in response.text
+    assert 'path="/api/health"' in response.text
