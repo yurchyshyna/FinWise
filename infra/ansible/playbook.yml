@@ -36,6 +36,14 @@
         - "22"
         - "80"
         - "443"
+     
+    - name: Дозволити Prometheus (контейнери Docker) читати метрики хоста
+      community.general.ufw:
+        rule: allow
+        port: "9100"
+        proto: tcp
+        from_ip: 172.16.0.0/12
+        comment: Prometheus to node-exporter
 
     - name: Увімкнути фаєрвол і заборонити решту вхідного трафіку
       community.general.ufw:
