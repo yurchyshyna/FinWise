@@ -1,0 +1,103 @@
+name: CD
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Тег образу для розгортання (latest або sha-xxxxxxx)"
+        default: latest
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy на сервер
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: ${{ secrets.AWS_REGION }}
+      SG_ID: ${{ secrets.AWS_SG_ID }}
+      HOST: ${{ secrets.SERVER_HOST }}
+      SSH_USER: ${{ secrets.SERVER_USER }}
+    steps:
+      - name: Визначити тег образу
+        id: tag
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.image_tag }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="sha-${HEAD_SHA:0:7}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Розгортаємо тег: $TAG"
+
+      - name: Визначити IP раннера
+        id: ip
+        run: echo "ip=$(curl -s https://checkip.amazonaws.com | tr -d '\n')" >> "$GITHUB_OUTPUT"
+
+      - name: Тимчасово відкрити SSH для IP раннера
+        run: |
+          aws ec2 authorize-security-group-ingress \
+            --group-id "$SG_ID" --protocol tcp --port 22 \
+            --cidr "${{ steps.ip.outputs.ip }}/32"
+
+      - name: Налаштувати SSH
+        env:
+          SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts
+
+      - name: Розгорнути нову версію
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "$SSH_USER@$HOST" "TAG=$TAG bash -s" <<'REMOTE'
+          set -euo pipefail
+          cd /opt/finwise
+          touch .env
+          sed -i '/^IMAGE_TAG=/d' .env
+          echo "IMAGE_TAG=$TAG" >> .env
+          docker compose pull api worker web
+          docker compose up -d
+          docker image prune -f
+          docker compose ps
+          REMOTE
+
+      - name: Smoke test (HTTP 200)
+        run: |
+          for i in $(seq 1 12); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://$HOST/api/health" || true)
+            echo "Спроба $i: HTTP $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 5
+          done
+          echo "Smoke test не пройдено"
+          exit 1
+
+      - name: Закрити SSH для IP раннера
+        if: always() && steps.ip.outputs.ip != ''
+        run: |
+          aws ec2 revoke-security-group-ingress \
+            --group-id "$SG_ID" --protocol tcp --port 22 \
+            --cidr "${{ steps.ip.outputs.ip }}/32" || true
