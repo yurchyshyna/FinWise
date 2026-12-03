@@ -1,0 +1,21 @@
+name: Load test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  k6:
+    name: Навантажувальний тест (k6)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Запустити k6
+        env:
+          HOST: ${{ secrets.SERVER_HOST }}
+        run: |
+          docker run --rm -i -e BASE_URL="http://$HOST" \
+            grafana/k6 run - < tests/load/load.js
