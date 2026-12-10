@@ -34,6 +34,9 @@ jobs:
       HOST: ${{ secrets.SERVER_HOST }}
       SSH_USER: ${{ secrets.SERVER_USER }}
     steps:
+      - name: Отримати код
+        uses: actions/checkout@v4
+        
       - name: Визначити тег образу
         id: tag
         env:
