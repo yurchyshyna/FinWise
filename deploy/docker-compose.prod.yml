@@ -36,6 +36,7 @@ services:
       DB_NAME: ${DB_NAME}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
+      AUTH_SECRET: ${AUTH_SECRET:?Задайте AUTH_SECRET у файлі .env}
     networks:
       - frontend-net
       - backend-net
@@ -60,9 +61,12 @@ services:
       DB_NAME: ${DB_NAME}
       DB_USER: ${DB_USER}
       DB_PASSWORD: ${DB_PASSWORD}
+      AUTH_SECRET: ${AUTH_SECRET:?Задайте AUTH_SECRET у файлі .env}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       WORKER_INTERVAL_SECONDS: ${WORKER_INTERVAL_SECONDS:-30}
     networks:
       - backend-net
+      - egress-net
     depends_on:
       db:
         condition: service_healthy
@@ -160,6 +164,7 @@ services:
 
 
 networks:
+  egress-net:
   frontend-net:
   monitoring-net:
   backend-net:

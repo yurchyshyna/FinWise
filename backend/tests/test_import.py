@@ -1,10 +1,11 @@
 from fastapi.testclient import TestClient
 
-from app import main
+from app import main, auth
 from app.categorizer import categorize
 from app.sources import CsvFormatError, CsvSource
 
 client = TestClient(main.app)
+AUTH = {"Authorization": "Bearer " + auth.create_token(1)}
 
 SAMPLE = """date,amount,description
 01.12.2026,-250.50,АТБ маркет
@@ -43,11 +44,11 @@ def test_csv_wrong_format():
 
 
 def test_import_endpoint(monkeypatch):
-    monkeypatch.setattr(main.db, "add_transactions", lambda items: len(items))
+    monkeypatch.setattr(main.db, "add_transactions", lambda user_id, items: len(items))
     response = client.post(
         "/api/import",
         content=SAMPLE.encode("utf-8"),
-        headers={"content-type": "text/csv"},
+        headers={"content-type": "text/csv", **AUTH},
     )
     assert response.status_code == 200
     assert response.json() == {
@@ -57,5 +58,5 @@ def test_import_endpoint(monkeypatch):
 
 
 def test_import_endpoint_bad_file():
-    response = client.post("/api/import", content=b"x,y\n1,2\n")
+    response = client.post("/api/import", content=b"x,y\n1,2\n", headers=AUTH)
     assert response.status_code == 422

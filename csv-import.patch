@@ -1,0 +1,230 @@
+diff --git a/backend/app/categorizer.py b/backend/app/categorizer.py
+new file mode 100644
+index 0000000..198f29a
+--- /dev/null
++++ b/backend/app/categorizer.py
+@@ -0,0 +1,29 @@
++"""Категоризація операцій за ключовими словами (спрощена, на правилах)."""
++
++DEFAULT_CATEGORY = "Інші витрати"
++
++RULES = {
++    "Продукти": ["атб", "сільпо", "silpo", "novus", "новус", "варус", "метро кеш", "ашан", "супермаркет", "продукти"],
++    "Транспорт": ["uklon", "уклон", "bolt", "uber", "метро", "маршрутка", "укрзалізниця", "wog", "okko", "socar", "заправка", "паливо"],
++    "Кафе і ресторани": ["кафе", "ресторан", "kfc", "mcdonald", "макдональдз", "pizza", "піца", "coffee", "кава", "сушія", "sushi"],
++    "Комунальні послуги": ["київстар", "kyivstar", "vodafone", "lifecell", "інтернет", "комунальні", "електроенергія", "газ ", "водоканал"],
++    "Здоров'я": ["аптека", "подорожник", "анц", "клініка", "лікар", "медіцин"],
++    "Розваги": ["netflix", "spotify", "кіно", "multiplex", "steam", "youtube", "театр"],
++    "Одяг та покупки": ["rozetka", "розетка", "zara", "h&m", "comfy", "епіцентр", "olx", "allo"],
++}
++
++# Ознаки переказів між власними рахунками: такі рядки не є витратами
++TRANSFER_MARKERS = ["між своїми", "власний рахунок", "переказ на свою", "own transfer", "поповнення картки", "internal transfer"]
++
++
++def categorize(description: str) -> str:
++    text = description.lower()
++    for category, words in RULES.items():
++        if any(w in text for w in words):
++            return category
++    return DEFAULT_CATEGORY
++
++
++def is_own_transfer(description: str) -> bool:
++    text = description.lower()
++    return any(m in text for m in TRANSFER_MARKERS)
+diff --git a/backend/app/db.py b/backend/app/db.py
+index 8919b64..15c8ed3 100644
+--- a/backend/app/db.py
++++ b/backend/app/db.py
+@@ -58,3 +58,15 @@ def add_transaction(amount: float, category: str, description: str) -> dict:
+             (amount, category, description),
+         ).fetchone()
+     return row
++
++
++def add_transactions(items: list[dict]) -> int:
++    """Масово додає операції (імпорт виписки). Повертає кількість доданих."""
++    with connect() as conn:
++        with conn.cursor() as cur:
++            cur.executemany(
++                "INSERT INTO transactions (amount, category, description, source, created_at) "
++                "VALUES (%(amount)s, %(category)s, %(description)s, %(source)s, %(created_at)s)",
++                items,
++            )
++    return len(items)
+diff --git a/backend/app/main.py b/backend/app/main.py
+index c5e09c5..7f82370 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -8,6 +8,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_
+ from pydantic import BaseModel, Field
+ 
+ from . import db
++from .sources import CsvFormatError, CsvSource
+ 
+ REQUESTS = Counter(
+     "http_requests_total",
+@@ -74,6 +75,21 @@ def add_transaction(expense: ExpenseIn):
+     return db.add_transaction(expense.amount, expense.category, expense.description)
+ 
+ 
++@app.post("/api/import")
++async def import_csv(request: Request):
++    """Імпорт виписки: тіло запиту – текст CSV (колонки date, amount, description)."""
++    text = (await request.body()).decode("utf-8", errors="replace")
++    try:
++        items = CsvSource(text).fetch()
++    except CsvFormatError as error:
++        raise HTTPException(status_code=422, detail=str(error))
++    added = db.add_transactions(items) if items else 0
++    by_category: dict[str, int] = {}
++    for item in items:
++        by_category[item["category"]] = by_category.get(item["category"], 0) + 1
++    return {"imported": added, "by_category": by_category}
++
++
+ @app.get("/metrics", include_in_schema=False)
+ def metrics():
+     """Метрики у форматі Prometheus."""
+diff --git a/backend/app/sources.py b/backend/app/sources.py
+new file mode 100644
+index 0000000..6606fd9
+--- /dev/null
++++ b/backend/app/sources.py
+@@ -0,0 +1,75 @@
++"""Джерела операцій: спільний інтерфейс і реалізація для CSV-виписки.
++
++Інтерфейс TransactionSource дозволяє пізніше додати реалізацію для банківського API
++(BankApiSource), не змінюючи решту системи (ADR-0003).
++"""
++
++import csv
++import io
++from datetime import datetime, timezone
++from decimal import Decimal, InvalidOperation
++from typing import Protocol
++
++from .categorizer import categorize, is_own_transfer
++
++DATE_FORMATS = ("%d.%m.%Y", "%d.%m.%Y %H:%M:%S", "%Y-%m-%d", "%Y-%m-%d %H:%M:%S")
++
++
++class CsvFormatError(ValueError):
++    """Файл виписки має неочікуваний формат."""
++
++
++class TransactionSource(Protocol):
++    def fetch(self) -> list[dict]:
++        """Повертає список витрат: amount (>0), category, description, created_at, source."""
++
++
++def _parse_date(value: str) -> datetime:
++    for fmt in DATE_FORMATS:
++        try:
++            return datetime.strptime(value.strip(), fmt).replace(tzinfo=timezone.utc)
++        except ValueError:
++            continue
++    raise CsvFormatError(f"Невідомий формат дати: {value!r}")
++
++
++def _parse_amount(value: str) -> Decimal:
++    cleaned = value.strip().replace(" ", "").replace(" ", "").replace(",", ".")
++    try:
++        return Decimal(cleaned)
++    except InvalidOperation:
++        raise CsvFormatError(f"Некоректна сума: {value!r}")
++
++
++class CsvSource:
++    """Виписка у форматі CSV з колонками date, amount, description (роздільник , або ;).
++
++    Від'ємна сума – витрата, додатна – надходження (пропускається).
++    Перекази між власними рахунками також пропускаються.
++    """
++
++    def __init__(self, text: str):
++        self.text = text.lstrip("﻿")
++
++    def fetch(self) -> list[dict]:
++        sample = self.text[:2048]
++        delimiter = ";" if sample.count(";") > sample.count(",") else ","
++        reader = csv.DictReader(io.StringIO(self.text), delimiter=delimiter)
++        fields = {(f or "").strip().lower() for f in (reader.fieldnames or [])}
++        if not {"date", "amount", "description"} <= fields:
++            raise CsvFormatError("Очікуються колонки: date, amount, description")
++        result = []
++        for raw in reader:
++            row = {(k or "").strip().lower(): (v or "") for k, v in raw.items()}
++            amount = _parse_amount(row["amount"])
++            description = row["description"].strip()
++            if amount >= 0 or is_own_transfer(description):
++                continue
++            result.append({
++                "amount": -amount,
++                "category": categorize(description),
++                "description": description,
++                "created_at": _parse_date(row["date"]),
++                "source": "csv",
++            })
++        return result
+diff --git a/backend/tests/test_import.py b/backend/tests/test_import.py
+new file mode 100644
+index 0000000..97371e7
+--- /dev/null
++++ b/backend/tests/test_import.py
+@@ -0,0 +1,54 @@
++from fastapi.testclient import TestClient
++
++from app import main
++from app.categorizer import categorize
++from app.sources import CsvFormatError, CsvSource
++
++client = TestClient(main.app)
++
++SAMPLE = """date,amount,description
++01.12.2026,-250.50,АТБ маркет
++02.12.2026,-120,Uklon поїздка
++03.12.2026,15000,Зарплата
++04.12.2026,-3000,Переказ між своїми рахунками
++05.12.2026,-99,Невідомий магазин
++"""
++
++
++def test_categorize():
++    assert categorize("АТБ маркет") == "Продукти"
++    assert categorize("Netflix") == "Розваги"
++    assert categorize("щось незрозуміле") == "Інші витрати"
++
++
++def test_csv_skips_income_and_own_transfers():
++    items = CsvSource(SAMPLE).fetch()
++    assert [i["category"] for i in items] == ["Продукти", "Транспорт", "Інші витрати"]
++    assert all(i["amount"] > 0 for i in items)
++    assert all(i["source"] == "csv" for i in items)
++
++
++def test_csv_semicolon_and_decimal_comma():
++    text = "date;amount;description\n2026-12-01;-1 250,40;Сільпо\n"
++    items = CsvSource(text).fetch()
++    assert str(items[0]["amount"]) == "1250.40"
++
++
++def test_csv_wrong_format():
++    try:
++        CsvSource("a,b\n1,2\n").fetch()
++    except CsvFormatError:
++        return
++    raise AssertionError("очікувалась помилка формату")
++
++
++def test_import_endpoint(monkeypatch):
++    monkeypatch.setattr(main.db, "add_transactions", lambda items: len(items))
++    response = client.post("/api/import", content=SAMPLE.encode("utf-8"), headers={"content-type": "text/csv"})
++    assert response.status_code == 200
++    assert response.json() == {"imported": 3, "by_category": {"Продукти": 1, "Транспорт": 1, "Інші витрати": 1}}
++
++
++def test_import_endpoint_bad_file():
++    response = client.post("/api/import", content=b"x,y\n1,2\n")
++    assert response.status_code == 422

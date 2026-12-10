@@ -76,6 +76,7 @@ jobs:
           set -euo pipefail
           cd /opt/finwise
           touch .env
+          grep -q '^AUTH_SECRET=' .env || echo "AUTH_SECRET=$(openssl rand -hex 32)" >> .env
           sed -i '/^IMAGE_TAG=/d' .env
           echo "IMAGE_TAG=$TAG" >> .env
           docker compose pull api worker web
