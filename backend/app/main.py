@@ -8,6 +8,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_
 from pydantic import BaseModel, Field
 
 from . import db
+from .sources import CsvFormatError, CsvSource
 
 REQUESTS = Counter(
     "http_requests_total",
@@ -72,6 +73,21 @@ def list_transactions():
 @app.post("/api/transactions", status_code=201)
 def add_transaction(expense: ExpenseIn):
     return db.add_transaction(expense.amount, expense.category, expense.description)
+
+
+@app.post("/api/import")
+async def import_csv(request: Request):
+    """Імпорт виписки: тіло запиту – текст CSV (колонки date, amount, description)."""
+    text = (await request.body()).decode("utf-8", errors="replace")
+    try:
+        items = CsvSource(text).fetch()
+    except CsvFormatError as error:
+        raise HTTPException(status_code=422, detail=str(error))
+    added = db.add_transactions(items) if items else 0
+    by_category: dict[str, int] = {}
+    for item in items:
+        by_category[item["category"]] = by_category.get(item["category"], 0) + 1
+    return {"imported": added, "by_category": by_category}
 
 
 @app.get("/metrics", include_in_schema=False)

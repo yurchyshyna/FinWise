@@ -58,3 +58,15 @@ def add_transaction(amount: float, category: str, description: str) -> dict:
             (amount, category, description),
         ).fetchone()
     return row
+
+
+def add_transactions(items: list[dict]) -> int:
+    """Масово додає операції (імпорт виписки). Повертає кількість доданих."""
+    with connect() as conn:
+        with conn.cursor() as cur:
+            cur.executemany(
+                "INSERT INTO transactions (amount, category, description, source, created_at) "
+                "VALUES (%(amount)s, %(category)s, %(description)s, %(source)s, %(created_at)s)",
+                items,
+            )
+    return len(items)
