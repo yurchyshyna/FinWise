@@ -36,7 +36,7 @@ jobs:
     steps:
       - name: Отримати код
         uses: actions/checkout@v4
-        
+
       - name: Визначити тег образу
         id: tag
         env:
@@ -71,6 +71,11 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts
 
+      - name: Оновити compose-файл на сервері
+        run: |
+          scp -i ~/.ssh/deploy_key deploy/docker-compose.prod.yml \
+            "$SSH_USER@$HOST:/opt/finwise/docker-compose.yml"
+
       - name: Розгорнути нову версію
         env:
           TAG: ${{ steps.tag.outputs.tag }}
@@ -87,6 +92,12 @@ jobs:
           docker image prune -f
           docker compose ps
           REMOTE
+
+      - name: Логи api у разі збою
+        if: failure()
+        run: |
+          ssh -i ~/.ssh/deploy_key "$SSH_USER@$HOST" \
+            "cd /opt/finwise && docker compose ps && docker compose logs --tail=40 api worker" || true
 
       - name: Smoke test (HTTP 200)
         run: |
