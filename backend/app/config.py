@@ -16,6 +16,8 @@ class Settings:
     db_name = _required("DB_NAME")
     db_user = _required("DB_USER")
     db_password = _required("DB_PASSWORD")
+    auth_secret = _required("AUTH_SECRET")
+    telegram_bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 
 
 settings = Settings()

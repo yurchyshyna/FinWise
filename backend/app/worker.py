@@ -4,7 +4,7 @@ import pathlib
 import signal
 import time
 
-from . import db
+from . import db, limits
 
 HEARTBEAT_FILE = pathlib.Path("/tmp/worker-heartbeat")
 INTERVAL = int(os.environ.get("WORKER_INTERVAL_SECONDS", "30"))
@@ -17,6 +17,23 @@ def stop(signum, frame):
     global running
     logging.info("Отримано сигнал зупинки, завершую роботу")
     running = False
+
+
+def check_limits() -> int:
+    """Перевіряє ліміти всіх користувачів і створює сповіщення. Повертає їх кількість."""
+    sent = 0
+    for row in limits.find_exceeded(db.all_limits()):
+        text = limits.message_for(row)
+        user = db.get_user(row["user_id"]) or {}
+        delivered = limits.send_telegram(user.get("telegram_chat_id") or "", text)
+        db.record_notification(
+            row["user_id"], row["id"], text, "telegram" if delivered else "app"
+        )
+        logging.info(
+            "Сповіщення про ліміт: користувач %s, %s", row["user_id"], row["category"]
+        )
+        sent += 1
+    return sent
 
 
 def main() -> None:
@@ -34,6 +51,11 @@ def main() -> None:
             logging.info("Воркер працює, база доступна")
         except Exception:
             logging.exception("Не вдалося підключитися до бази")
+        else:
+            try:
+                check_limits()
+            except Exception:
+                logging.exception("Не вдалося перевірити ліміти")
         for _ in range(INTERVAL):
             if not running:
                 break
